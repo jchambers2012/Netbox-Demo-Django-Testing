@@ -1,0 +1,4 @@
+# /tmp/netbox_pages_plugin-0.1.4.tar.gz
+netbox_acls==1.9.1
+netboxlabs_netbox_branching
+xlsxwriter

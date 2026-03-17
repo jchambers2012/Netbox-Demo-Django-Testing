@@ -1,0 +1,144 @@
+name: Internal Script
+on:
+  push:
+    paths:
+      - "netbox_scripts/**"
+      - ".github/workflows/internal_script.yml"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+jobs:
+  test_scripts:
+    runs-on: ubuntu-latest
+    env:
+      NETBOX_CONFIGURATION: netbox.configuration_testing
+      ROCKET_IN_CICD_TEST_ENVIRONMENT: "true"
+      ROCKET_ARTIFACTS_PATH: /tmp/store_artifacts
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - netbox-version: "v3.7.8"
+            python-version: "3.11"
+            node-version: "18.x"
+            fix_psycopg: "false"
+          - netbox-version: "v4.0.11"
+            python-version: "3.11"
+            node-version: "18.x"
+            fix_psycopg: "true"
+          - netbox-version: "v4.1.11"
+            python-version: "3.11"
+            node-version: "18.x"
+            fix_psycopg: "true"
+          - netbox-version: "v4.2.9"
+            python-version: "3.11"
+            node-version: "18.x"
+            fix_psycopg: "true"
+          - netbox-version: "v4.3.7"
+            python-version: "3.12"
+            node-version: "20.x"
+            fix_psycopg: "false"
+          - netbox-version: "v4.4.8"
+            python-version: "3.12"
+            node-version: "20.x"
+            fix_psycopg: "false"
+          - netbox-version: "v4.5.2"
+            python-version: "3.14"
+            node-version: "20.x"
+            fix_psycopg: "false"
+    services:
+      redis:
+        image: redis
+        ports:
+          - 6379:6379
+      postgres:
+        image: postgres
+        env:
+          POSTGRES_USER: netbox
+          POSTGRES_PASSWORD: netbox
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    steps:
+      - name: Check out THIS repo
+        uses: actions/checkout@v4
+        with:
+          path: scripts
+      - name: Check out netbox-community/netbox
+        uses: actions/checkout@v4
+        with:
+          repository: netbox-community/netbox
+          ref: ${{ matrix.netbox-version }}
+          path: netbox
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Setup Node.js with Yarn Caching
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: yarn
+          cache-dependency-path: netbox/netbox/project-static/yarn.lock
+
+      - name: Install Frontend Dependencies
+        run: yarn --cwd netbox/netbox/project-static
+
+      - name: Install dependencies & set up configuration
+        run: |
+          python -m pip install --upgrade pip
+          if [ "${{ matrix.fix_psycopg }}" = "true" ]; then
+            echo "Applying psycopg fix for NetBox ${NETBOX_VERSION}"
+            sed -E 's/psycopg\[c,pool\]==/psycopg[binary,pool]==/g' netbox/requirements.txt > /tmp/netbox-requirements.txt
+            pip install -r /tmp/netbox-requirements.txt
+          else
+            pip install -r netbox/requirements.txt
+          fi
+          pip install pycodestyle coverage tblib
+
+      - name: Collect static files
+        run: cd $GITHUB_WORKSPACE/netbox && python netbox/manage.py collectstatic --no-input
+
+      - name: Copy Tools scripts into NetBox
+        run: |
+          cd $GITHUB_WORKSPACE/scripts/netbox_scripts/
+          for f in *.py ; do
+              if grep -q 'from django.test import TestCase' "$f"; then
+              echo "Found 'from django.test import TestCase' in $f"
+              echo "Copying $f to $GITHUB_WORKSPACE/netbox/netbox/extras/tests/test_rc_$(basename $f)"
+              cp $f $GITHUB_WORKSPACE/netbox/netbox/extras/tests/test_rc_$(basename $f)
+              fi
+          done
+          mkdir -p /tmp/store_artifacts
+
+      - name: Run tests - CSV Build
+        run: cd $GITHUB_WORKSPACE/netbox && coverage run --append --source="netbox/" netbox/manage.py test netbox/ --keepdb -v 3 --tag=pre_rkt_test
+
+      - name: Run tests - RKT Primary Tests
+        run: cd $GITHUB_WORKSPACE/netbox && coverage run --append --source="netbox/" netbox/manage.py test netbox/ --keepdb -v 3 --tag=rkt_test
+
+      - name: Run tests - RKT Extras
+        run: cd $GITHUB_WORKSPACE/netbox && coverage run --append --source="netbox/" netbox/manage.py test netbox/ --keepdb -v 3 --tag=rkt_test_extra
+
+      - name: Show coverage report
+        run: |
+          cd $GITHUB_WORKSPACE/netbox
+          coverage report --include '*test_rc_*' --rcfile=$GITHUB_WORKSPACE/scripts/pyproject.toml
+          coverage html --include '*test_rc_*' --rcfile=$GITHUB_WORKSPACE/scripts/pyproject.toml -d /tmp/store_artifacts/coverage_report_html
+
+      - name: Upload /tmp/store_artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: store_artifacts-${{ matrix.netbox-version }}-py${{ matrix.python-version }}-node${{ matrix.node-version }}
+          path: /tmp/store_artifacts
+          retention-days: 1

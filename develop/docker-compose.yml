@@ -1,0 +1,90 @@
+---
+services:
+  netbox:
+    build:
+      context: ../
+      dockerfile: develop/Dockerfile-netbox-demo
+    command: >
+      sh -c "/bin/bash /opt/netbox/docker-entrypoint.sh &&
+             python manage.py runserver 0.0.0.0:8070 "
+    ports:
+      - "8070:8070"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    env_file:
+      - ./dev.env
+    volumes:
+      - ./configuration.py:/opt/netbox/netbox/netbox/configuration.py
+      - ./local_settings.py:/opt/netbox/netbox/netbox/local_settings.py
+      - ./docker-entrypoint.sh:/opt/netbox/docker-entrypoint.sh
+      - ./run_tests.sh:/opt/netbox/run_tests.sh
+      - ../store_artifacts/:/tmp/store_artifacts/
+      - ../:/project/
+      - media-files:/opt/netbox/netbox/media:rw
+      - scripts-files:/opt/netbox/netbox/scripts:rw
+    tty: true
+    healthcheck:
+      start_period: 1200s
+      timeout: 3s
+      interval: 15s
+      test: "curl -f http://localhost:8070/login/ || exit 1"
+  worker:
+    build:
+      context: ../
+      dockerfile: develop/Dockerfile-netbox-demo
+    command: sh -c "python manage.py rqworker"
+    # command: sh -c "ping 127.0.0.1"
+    depends_on:
+      netbox:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    env_file:
+      - ./dev.env
+    volumes:
+      - ./configuration.py:/opt/netbox/netbox/netbox/configuration.py
+      - ./local_settings.py:/opt/netbox/netbox/netbox/local_settings.py
+      # - ./CustomValidator.py:/etc/netbox/config:z,ro
+      - ../:/project/
+      - media-files:/opt/netbox/netbox/media:rw
+      - scripts-files:/opt/netbox/netbox/scripts:rw
+    tty: true
+    # healthcheck:
+    #   start_period: 1200s
+    #   timeout: 3s
+    #   interval: 15s
+    #   test: "ps -aux | grep -v grep | grep -q rqworker || exit 1"
+  postgres:
+    image: postgres:16.1
+    env_file: dev.env
+    volumes:
+      - pgdata-netbox-demo:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          'sh -c "PGPASSWORD=${DATABASE_PASSWORD} psql -c ''SELECT 1;''" || exit 1',
+        ]
+      interval: 30s
+      timeout: 60s
+      retries: 5
+      start_period: 1200s # Delay initial check to allow for DB setup and possible database restore
+  redis:
+    image: redis:5-alpine
+    command:
+      - sh
+      - -c # this is to evaluate the $REDIS_PASSWORD from the env
+      - redis-server --appendonly yes --requirepass $$REDIS_PASSWORD ## $$ because of docker-compose
+    env_file: ./dev.env
+volumes:
+  pgdata-netbox-demo:
+    driver: local
+  media-files:
+    driver: local
+  scripts-files:
+    driver: local
